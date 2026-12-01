@@ -11,3 +11,13 @@
 
 No existing application or home-service credentials are stored in this repo.
 All future status changes must distinguish preparation from actual execution.
+
+## Observed execution
+
+- CPU pilot started on public hosted Actions: run `46575739155`, source app
+  `b6eb297ef1c869c3e0a1819a5c195033720d614f`. Completion is still pending.
+- The image workflow builds six amd64 Bookworm images, publishes to GHCR and
+  performs a disposable authenticated stack smoke on GitHub. It has no deploy
+  step and no NAS or cloud-service credential.
+- New GHCR packages default to private. The smoke checks authenticated pull;
+  runtime delivery/public visibility is a later explicit step.

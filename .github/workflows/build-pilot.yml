@@ -1,0 +1,234 @@
+name: Build and smoke Bookworm images
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-pilot.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: juddges-compute-bookworm-build
+  cancel-in-progress: false
+
+env:
+  APP_REPOSITORY: elconcept/juddges-app
+  APP_SHA: b6eb297ef1c869c3e0a1819a5c195033720d614f
+  IMAGE_PREFIX: ghcr.io/elconcept/juddges-compute
+
+jobs:
+  contracts:
+    if: github.repository == 'elconcept/juddges-compute'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg16-bookworm@sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      JUDDGES_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+      PYTHONPATH: .:backend
+      LITELLM_LOCAL_MODEL_COST_MAP: 'true'
+    steps:
+      # Inline the reusable contracts job so checkout cannot select the caller repo.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ env.APP_REPOSITORY }}
+          ref: ${{ env.APP_SHA }}
+          persist-credentials: false
+      - name: Confirm the application source commit
+        run: test "$(git rev-parse HEAD)" = "$APP_SHA"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.1'
+          enable-cache: false
+      - name: Install SQL client and gateway for wire-level tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client nginx
+      - name: Verify deployment and edge contracts
+        run: |
+          node --test deploy/edge/worker.test.mjs
+          python -m unittest discover -s deploy/synology/tests
+          python deploy/synology/render_migrations.py supabase/migrations >/dev/null
+      - name: Verify preparation and recovery without inference
+        run: >-
+          uv run --project backend --locked --with-requirements scripts/corpus/requirements-load.txt
+          python -m unittest discover -s scripts/corpus/tests
+      - name: Verify vectors, RAG, COPY and resumable maintenance
+        run: >-
+          uv run --project backend --locked --with-requirements scripts/corpus/requirements-load.txt
+          python -m pytest tests/deployment -q --tb=short
+
+  build:
+    needs: contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [postgres, auth, postgrest, gateway, meilisearch, backend]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ env.APP_REPOSITORY }}
+          ref: ${{ env.APP_SHA }}
+          persist-credentials: false
+      - name: Confirm the application source commit
+        run: test "$(git rev-parse HEAD)" = "$APP_SHA"
+      - name: Authenticate to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build, verify and publish amd64 image
+        env:
+          COMPONENT: ${{ matrix.image }}
+          DOCKER_BUILDKIT: '1'
+        run: |
+          set -euo pipefail
+          image="$IMAGE_PREFIX-$COMPONENT:$APP_SHA"
+          context=.
+          file="deploy/synology/images/$COMPONENT.Dockerfile"
+          if [[ "$COMPONENT" == backend ]]; then context=backend; file=backend/Dockerfile; fi
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$APP_SHA" \
+            --label "org.opencontainers.image.url=$GITHUB_SERVER_URL/$APP_REPOSITORY/tree/$APP_SHA" \
+            --build-arg "APP_VERSION=$APP_SHA" -t "$image" -f "$file" "$context"
+          test "$(docker inspect --format '{{.Architecture}}' "$image")" = amd64
+          test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$APP_SHA"
+          docker run --rm --entrypoint sh "$image" -ec '. /etc/os-release; test "$VERSION_CODENAME" = bookworm'
+          case "$COMPONENT" in
+            postgres)
+              for artifact in scripts/corpus/corpus-indexes.sh deploy/synology/sql/corpus-indexes.sql; do
+                expected=$(sha256sum "$artifact" | cut -d' ' -f1)
+                actual=$(docker run --rm --entrypoint sha256sum "$image" "/opt/juddges/${artifact##*/}" | cut -d' ' -f1)
+                test "$expected" = "$actual"
+              done
+              command=(bash -ec 'test -x /opt/juddges/corpus-indexes.sh && bash -n /opt/juddges/corpus-indexes.sh && postgres --version');;
+            auth) command=(auth version);;
+            postgrest) command=(postgrest --version);;
+            gateway) command=(nginx -t);;
+            meilisearch) command=(meilisearch --version);;
+            backend) command=(python -c 'import psycopg, celery, fastapi, juddges_search, google.auth');;
+          esac
+          docker run --rm --entrypoint "${command[0]}" "$image" "${command[@]:1}"
+          docker push "$image"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image" | cut -d@ -f2)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          jq -n --arg key "${COMPONENT^^}_DIGEST" --arg digest "$digest" '{($key):$digest}' > "$COMPONENT.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-${{ matrix.image }}
+          path: ${{ matrix.image }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ env.APP_REPOSITORY }}
+          ref: ${{ env.APP_SHA }}
+          persist-credentials: false
+      - name: Confirm the application source commit
+        run: test "$(git rev-parse HEAD)" = "$APP_SHA"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: receipts
+      - name: Generate disposable credentials and exact image references
+        run: |
+          set -euo pipefail
+          jq -s add receipts/*.json > image-receipts.json
+          # ci_env expects the application revision, not this workflow repository's SHA.
+          GITHUB_SHA="$APP_SHA" python deploy/synology/tests/ci_env.py "$RUNNER_TEMP/stack" image-receipts.json
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          components = ['postgres', 'auth', 'postgrest', 'gateway', 'meilisearch', 'backend']
+          receipts = json.loads(Path('image-receipts.json').read_text())
+          assert set(receipts) == {c.upper() + '_DIGEST' for c in components}
+          assert all(re.fullmatch(r'sha256:[a-f0-9]{64}', value) for value in receipts.values())
+          images = {c: f"{os.environ['IMAGE_PREFIX']}-{c}:{os.environ['APP_SHA']}@{receipts[c.upper() + '_DIGEST']}" for c in components}
+          services = {'juddges-postgres': 'postgres', 'migrate': 'postgres', 'auth': 'auth', 'postgrest': 'postgrest',
+                      'juddges-gateway': 'gateway', 'meilisearch': 'meilisearch', 'backend': 'backend', 'worker': 'backend'}
+          Path('image-overrides.json').write_text(json.dumps({'services': {s: {'image': images[c]} for s, c in services.items()}}, indent=2) + '\n')
+          Path('image-manifest.json').write_text(json.dumps({
+              'source_repository': os.environ['APP_REPOSITORY'], 'source_sha': os.environ['APP_SHA'],
+              'workflow_repository': os.environ['GITHUB_REPOSITORY'], 'workflow_sha': os.environ['GITHUB_SHA'],
+              'images': images,
+          }, indent=2) + '\n')
+          PY
+          sudo chown 1000:1000 "$RUNNER_TEMP/stack/meili"
+          docker network create juddges-ci-tunnel
+      - name: Pull and smoke the published services with disposable credentials
+        id: smoke
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # First-published GHCR packages are private. This authenticated pull is intentional.
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          dc=(docker compose -p juddgesci --env-file "$RUNNER_TEMP/stack/.env" -f deploy/synology/compose.yaml -f deploy/synology/tests/smoke.override.yaml -f image-overrides.json)
+          "${dc[@]}" config --quiet
+          "${dc[@]}" pull
+          # The locally generated ADC has only a loopback token endpoint and no GCP access.
+          "${dc[@]}" up -d --wait --wait-timeout 360
+          "${dc[@]}" exec -T redis sh -ec '. /etc/os-release; test "$VERSION_CODENAME" = bookworm'
+          curl -fsS --retry 5 http://127.0.0.1:31318/backend/health >/dev/null
+          "${dc[@]}" exec -T worker celery -A app.workers.celery_app inspect ping --timeout 6 | grep -q pong
+          set -a
+          source "$RUNNER_TEMP/stack/.env"
+          set +a
+          export SMOKE_AUTH_URL=http://127.0.0.1:31318/auth/v1 SMOKE_REST_URL=http://127.0.0.1:31318/rest/v1
+          python deploy/synology/tests/smoke_rls.py
+          "${dc[@]}" run --rm --no-deps migrate
+      - name: Clean up disposable runner services
+        if: always()
+        env:
+          SMOKE_RESULT: ${{ steps.smoke.outcome }}
+        run: |
+          if [[ -f "$RUNNER_TEMP/stack/.env" && -f image-overrides.json ]]; then
+            dc=(docker compose -p juddgesci --env-file "$RUNNER_TEMP/stack/.env" -f deploy/synology/compose.yaml -f deploy/synology/tests/smoke.override.yaml -f image-overrides.json)
+            "${dc[@]}" ps -a
+            if [[ "$SMOKE_RESULT" != success ]]; then "${dc[@]}" logs --no-color --tail=80; fi
+            "${dc[@]}" down --volumes --remove-orphans
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tested-images
+          path: |
+            image-receipts.json
+            image-manifest.json
+            image-overrides.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Summarize the verified source and registry access
+        run: |
+          printf 'Source: `%s@%s`\n\n' "$APP_REPOSITORY" "$APP_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Six linux/amd64 Bookworm images passed authenticated GHCR pull and stack smoke. See tested-images for digest references.\n\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'First-published GHCR packages default to private. Anonymous pulls and NAS deployment were not tested or performed.\n' >> "$GITHUB_STEP_SUMMARY"

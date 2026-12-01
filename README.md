@@ -38,3 +38,14 @@ The future full mapper will use at most 20 standard hosted jobs at once,
 checkpoint before the six-hour limit and persist completed units as Release
 assets. Heavy initial database/index construction is intended for external
 compute, followed by a sequential restore of ready-made corpus data.
+
+## Image build and disposable stack smoke
+
+`build-pilot.yml` checks the pinned app source against a real PostgreSQL service,
+then builds six Bookworm amd64 images in parallel and tests the resulting stack
+on another hosted runner. Images use `ghcr.io/elconcept/juddges-compute-*`;
+`tested-images` includes the full digest references and Compose image override.
+
+Only GitHub's built-in token is used. Newly published GHCR packages default to
+private; authenticated CI pull does not establish anonymous runtime pull. No
+service is deployed by this workflow.

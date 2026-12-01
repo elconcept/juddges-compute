@@ -1,0 +1,71 @@
+name: Verify immutable corpus Release storage
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/storage-probe.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: juddges-compute-storage-probe
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'elconcept/juddges-compute' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: elconcept/juddges-app
+          ref: b6eb297ef1c869c3e0a1819a5c195033720d614f
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with: {python-version: '3.12'}
+      - run: python -m pip install httpx==0.28.1
+      - name: Publish one public test receipt and verify native immutability
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from scripts.corpus.core import sha
+          from scripts.corpus.release import GitHubStore, json_file
+          root = Path('storage-probe')
+          tag = 'storage-probe-' + os.environ['GITHUB_RUN_ID']
+          report = {'schema_version': 1, 'tag': tag, 'run_id': os.environ['GITHUB_RUN_ID'],
+                    'source_commit': 'b6eb297ef1c869c3e0a1819a5c195033720d614f',
+                    'scope': 'Public test receipt only; no corpus or private data',
+                    'immutable': False, 'readback_verified': False}
+          store = GitHubStore()
+          try:
+              path = json_file(root, 'probe.json', {'purpose': 'JuDDGES immutable corpus storage probe', 'version': 1})
+              descriptor = store.put(tag, path)
+              report['asset'] = descriptor
+              copied = store.get(descriptor, root / 'readback')
+              assert sha(copied) == descriptor['sha256']
+              report['readback_verified'] = True
+              store.seal(tag)
+              report['immutable'] = store.sealed(tag)
+              assert report['immutable'] is True
+          except Exception as exc:
+              report['error_type'] = type(exc).__name__
+              report['error'] = str(exc)
+              raise
+          finally:
+              root.mkdir(exist_ok=True)
+              (root / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
+          PY
+      - name: Retain the actual storage result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-storage-probe-${{ github.run_id }}
+          path: storage-probe/result.json
+          retention-days: 7
+          if-no-files-found: error

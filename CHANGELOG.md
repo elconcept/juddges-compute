@@ -2,6 +2,8 @@
 
 ## 2026-12-01
 
+- Add one bounded public Release storage probe before publishing corpus sources:
+  native SHA verification, download roundtrip and actual immutability check.
 - Start the pinned E5 CPU pilot and the separate Bookworm image build workflow
   on standard public GitHub Actions runners.
 - Seed the disposable PostgreSQL test role with the test DSN password before

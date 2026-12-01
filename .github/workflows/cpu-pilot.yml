@@ -1,0 +1,114 @@
+name: Public CPU embeddings pilot
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cpu-pilot.yml'
+      - 'scripts/benchmark_processes.py'
+      - 'runs/cpu-pilot.json'
+  workflow_dispatch:
+    inputs:
+      sample_chunks:
+        description: Number of pinned NSA chunks per test (256 to 512)
+        default: '256'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpu-embeddings-benchmark
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: app/scripts/corpus/cpu-benchmark
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out verified application source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: elconcept/juddges-app
+          ref: b6eb297ef1c869c3e0a1819a5c195033720d614f
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Validate sample size
+        env:
+          SAMPLE_CHUNKS: ${{ inputs.sample_chunks || '256' }}
+        run: |
+          python - <<'PY'
+          import os
+          assert 256 <= int(os.environ['SAMPLE_CHUNKS']) <= 512
+          PY
+      - name: Install pinned CPU runtime
+        run: python -m pip install -r requirements-cpu-benchmark.txt
+      - name: Download immutable public input and official model
+        run: python -u download_inputs.py
+      - name: Record actual runner hardware
+        run: |
+          lscpu > runner-lscpu.txt
+          free -b > runner-memory.txt
+          python -m pip freeze > packages.txt
+          git rev-parse HEAD > app-source-revision.txt
+          sha256sum benchmark_e5.py download_inputs.py compare_outputs.py cpu-model-manifest.json > benchmark-source-sha256.txt
+      - name: Benchmark conservative two CPU profile
+        env:
+          SAMPLE_CHUNKS: ${{ inputs.sample_chunks || '256' }}
+        run: |
+          python -u benchmark_e5.py --cpus 2 --samples "$SAMPLE_CHUNKS" --batches 1,8,16 --repeat 2 --out benchmark-int8-2cpu.json | tee benchmark-2cpu.log
+      - name: Benchmark all four free public runner CPUs
+        env:
+          SAMPLE_CHUNKS: ${{ inputs.sample_chunks || '256' }}
+        run: |
+          python -u benchmark_e5.py --cpus 4 --reuse-sample --samples "$SAMPLE_CHUNKS" --batches 1,8,16 --repeat 2 --out benchmark-int8-4cpu.json | tee benchmark-4cpu.log
+      - name: Compare two independent two-CPU processes
+        env:
+          SAMPLE_CHUNKS: ${{ inputs.sample_chunks || '256' }}
+        run: |
+          python "$GITHUB_WORKSPACE/scripts/benchmark_processes.py" --benchmark-dir "$PWD" --samples "$SAMPLE_CHUNKS" --timeout-seconds 900 --out "$GITHUB_WORKSPACE/results/benchmark-processes.json"
+      - name: Download pinned FP32 reference
+        run: python -u download_inputs.py --include-fp32
+      - name: Measure matched INT8 and FP32 samples on this CPU
+        run: |
+          python -u benchmark_e5.py --cpus 4 --reuse-sample --samples 32 --batches 1 --repeat 1 --out precision-int8-4cpu.json | tee precision-int8.log
+          python -u benchmark_e5.py --cpus 4 --reuse-sample --samples 32 --batches 1 --repeat 1 --model-file onnx/model.onnx --out precision-fp32-4cpu.json | tee precision-fp32.log
+          python compare_outputs.py --int8-prefix precision-int8-4cpu --fp32-prefix precision-fp32-4cpu --out precision-comparison.json
+      - name: Upload small measurement receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cpu-benchmark-${{ github.run_id }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            app/scripts/corpus/cpu-benchmark/benchmark-int8-2cpu.json
+            app/scripts/corpus/cpu-benchmark/benchmark-int8-4cpu.json
+            app/scripts/corpus/cpu-benchmark/benchmark-2cpu.log
+            app/scripts/corpus/cpu-benchmark/benchmark-4cpu.log
+            app/scripts/corpus/cpu-benchmark/sample-stats.json
+            app/scripts/corpus/cpu-benchmark/download-receipts.json
+            app/scripts/corpus/cpu-benchmark/runner-lscpu.txt
+            app/scripts/corpus/cpu-benchmark/runner-memory.txt
+            app/scripts/corpus/cpu-benchmark/packages.txt
+            app/scripts/corpus/cpu-benchmark/app-source-revision.txt
+            app/scripts/corpus/cpu-benchmark/benchmark-source-sha256.txt
+            results/*.json
+            results/*.log
+            app/scripts/corpus/cpu-benchmark/precision-*.json
+            app/scripts/corpus/cpu-benchmark/precision-*.log
+            app/scripts/corpus/cpu-benchmark/precision-*-vectors.npy
+
+# This initial pilot measures 2 and 4 CPUs sequentially on one hosted runner.
+# The script enforces affinity/threads and observes RSS; it is not a 7 GB cgroup.
+# Full 20-worker mapping is a separate, resumable workflow.

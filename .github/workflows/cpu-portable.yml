@@ -1,0 +1,104 @@
+name: Portable U8U8 CPU pilot
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cpu-portable.yml'
+      - 'scripts/quantize_portable.py'
+      - 'scripts/publish_candidate.py'
+      - 'models/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: e5-portable-candidate
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    if: github.repository == 'elconcept/juddges-compute' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: app/scripts/corpus/cpu-benchmark
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out pinned benchmark source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: elconcept/juddges-app
+          ref: b6eb297ef1c869c3e0a1819a5c195033720d614f
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install pinned inference and quantizer runtimes
+        run: >-
+          python -m pip install -r requirements-cpu-benchmark.txt
+          onnx==1.19.1 protobuf==6.33.0 ml_dtypes==0.5.3 httpx==0.28.1
+      - name: Download SHA-verified FP32 and public input
+        run: python -u download_inputs.py --include-fp32
+      - name: Reproduce U8U8 graph and verify its exact bytes
+        env:
+          PYTHONHASHSEED: '0'
+        run: |
+          python -u "$GITHUB_WORKSPACE/scripts/quantize_portable.py" \
+            --source model/onnx/model.onnx --target model/onnx/model_quint8_u8u8.onnx \
+            --variant u8u8 --receipt quantization.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path('quantization.json').read_text())
+          assert report['model_sha256'] == '31a95354bba92327ea360043820082efaf9eac1402fc755e49fa3d36701690aa'
+          assert report['model_bytes'] == 278685415
+          assert report['matmul_integer_weight_types'] == {'UINT8': 72}
+          PY
+      - name: Record actual runner hardware and provenance
+        run: |
+          lscpu > runner-lscpu.txt
+          free -b > runner-memory.txt
+          python -m pip freeze > packages.txt
+          git rev-parse HEAD > app-source-revision.txt
+          sha256sum benchmark_e5.py compare_outputs.py "$GITHUB_WORKSPACE/scripts/quantize_portable.py" > source-sha256.txt
+      - name: Measure one four-CPU process with batch one
+        run: >-
+          python -u benchmark_e5.py --cpus 4 --samples 256 --batches 1 --repeat 2
+          --model-file onnx/model_quint8_u8u8.onnx --out portable-int8-4cpu.json
+      - name: Compare matched small U8U8 and FP32 samples
+        run: |
+          python -u benchmark_e5.py --cpus 4 --reuse-sample --samples 32 --batches 1 --repeat 1 \
+            --model-file onnx/model_quint8_u8u8.onnx --out precision-int8-4cpu.json
+          python -u benchmark_e5.py --cpus 4 --reuse-sample --samples 32 --batches 1 --repeat 1 \
+            --model-file onnx/model.onnx --out precision-fp32-4cpu.json
+          python compare_outputs.py --int8-prefix precision-int8-4cpu --fp32-prefix precision-fp32-4cpu --out precision-comparison.json
+      - name: Publish explicit experimental model and provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python "$GITHUB_WORKSPACE/scripts/publish_candidate.py"
+      - name: Retain small measurement receipts and vectors
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cpu-portable-${{ github.run_id }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            app/scripts/corpus/cpu-benchmark/quantization.json
+            app/scripts/corpus/cpu-benchmark/portable-int8-4cpu.json
+            app/scripts/corpus/cpu-benchmark/precision-*.json
+            app/scripts/corpus/cpu-benchmark/precision-*-vectors.npy
+            app/scripts/corpus/cpu-benchmark/sample-stats.json
+            app/scripts/corpus/cpu-benchmark/download-receipts.json
+            app/scripts/corpus/cpu-benchmark/runner-*.txt
+            app/scripts/corpus/cpu-benchmark/packages.txt
+            app/scripts/corpus/cpu-benchmark/app-source-revision.txt
+            app/scripts/corpus/cpu-benchmark/source-sha256.txt
+            app/scripts/corpus/cpu-benchmark/published-candidate.json

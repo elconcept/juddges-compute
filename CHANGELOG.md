@@ -2,6 +2,10 @@
 
 ## 2026-12-01
 
+- Record a successful hosted Bookworm stack smoke after the Celery pipe fix.
+- Add a bounded portable U8U8 pilot after the VNNI graph showed substantial
+  numerical drift on the actual AVX2 runner. Reproduce the exact derived graph,
+  compare with FP32 and publish only an explicitly experimental model artifact.
 - Drain the complete Celery inspect output before checking for `pong`, avoiding
   a successful ping being reported as failed by an early-closing pipe.
 - Add one bounded public Release storage probe before publishing corpus sources:

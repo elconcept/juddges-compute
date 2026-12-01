@@ -2,6 +2,10 @@
 
 ## 2026-12-01
 
+- Add three bounded hardware allocations to obtain an actual AVX2 CPU without
+  VNNI. Ineligible CPUs skip all input/model downloads; accepted allocations
+  measure the existing U8U8 graph and matched FP32, with an explicit aggregate
+  failure when no target CPU completes the probe.
 - Record a successful hosted Bookworm stack smoke after the Celery pipe fix.
 - Add a bounded portable U8U8 pilot after the VNNI graph showed substantial
   numerical drift on the actual AVX2 runner. Reproduce the exact derived graph,

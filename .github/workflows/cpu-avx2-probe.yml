@@ -1,0 +1,132 @@
+name: AVX2 without VNNI U8U8 probe
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cpu-avx2-probe.yml'
+      - 'scripts/avx2_probe.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e5-avx2-without-vnni-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: github.repository == 'elconcept/juddges-compute' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        slot: [1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Record actual CPU and decide eligibility before input downloads
+        id: cpu
+        env:
+          PROBE_SLOT: ${{ matrix.slot }}
+        run: python3 scripts/avx2_probe.py probe --slot "$PROBE_SLOT" --output probe-output
+      - name: Check out pinned benchmark only on eligible hardware
+        if: steps.cpu.outputs.eligible == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: elconcept/juddges-app
+          ref: b6eb297ef1c869c3e0a1819a5c195033720d614f
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: steps.cpu.outputs.eligible == 'true'
+        with:
+          python-version: '3.12'
+      - name: Install pinned inference runtime
+        if: steps.cpu.outputs.eligible == 'true'
+        working-directory: app/scripts/corpus/cpu-benchmark
+        run: python -m pip install -r requirements-cpu-benchmark.txt
+      - name: Download existing U8U8 graph, FP32, tokenizer and NSA source by SHA
+        if: steps.cpu.outputs.eligible == 'true'
+        run: >-
+          python -u scripts/avx2_probe.py download
+          --benchmark-dir app/scripts/corpus/cpu-benchmark
+          --hardware probe-output/cpu-hardware.json
+      - name: Record benchmark provenance
+        if: steps.cpu.outputs.eligible == 'true'
+        working-directory: app/scripts/corpus/cpu-benchmark
+        run: |
+          python -m pip freeze > packages.txt
+          git rev-parse HEAD > app-source-revision.txt
+          sha256sum benchmark_e5.py compare_outputs.py download_inputs.py "$GITHUB_WORKSPACE/scripts/avx2_probe.py" > source-sha256.txt
+      - name: Measure 256 passages with four CPUs and batch one
+        if: steps.cpu.outputs.eligible == 'true'
+        working-directory: app/scripts/corpus/cpu-benchmark
+        run: |
+          python -u benchmark_e5.py --cpus 4 --samples 256 --batches 1 --repeat 1 \
+            --model-file onnx/model_quint8_u8u8.onnx --out avx2-int8-4cpu.json
+          python "$GITHUB_WORKSPACE/scripts/avx2_probe.py" verify-sample --benchmark-dir .
+      - name: Compare the same 32 passages and queries using U8U8 and FP32
+        if: steps.cpu.outputs.eligible == 'true'
+        working-directory: app/scripts/corpus/cpu-benchmark
+        run: |
+          python -u benchmark_e5.py --cpus 4 --reuse-sample --samples 32 --batches 1 --repeat 1 \
+            --model-file onnx/model_quint8_u8u8.onnx --out precision-int8-4cpu.json
+          python -u benchmark_e5.py --cpus 4 --reuse-sample --samples 32 --batches 1 --repeat 1 \
+            --model-file onnx/model.onnx --out precision-fp32-4cpu.json
+          python compare_outputs.py --int8-prefix precision-int8-4cpu --fp32-prefix precision-fp32-4cpu --out precision-comparison.json
+      - name: Collect hardware and receipts even when ineligible or failed
+        if: always()
+        env:
+          PROBE_SLOT: ${{ matrix.slot }}
+          PROBE_JOB_STATUS: ${{ job.status }}
+        run: >-
+          python3 scripts/avx2_probe.py collect --slot "$PROBE_SLOT"
+          --job-status "$PROBE_JOB_STATUS" --output probe-output
+          --benchmark-dir app/scripts/corpus/cpu-benchmark
+      - name: Retain small receipts and vectors from this allocation
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cpu-avx2-probe-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: probe-output/
+          retention-days: 7
+          if-no-files-found: warn
+
+  aggregate:
+    if: always() && github.repository == 'elconcept/juddges-compute' && github.event.repository.private == false
+    needs: probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read all three allocation receipts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        continue-on-error: true
+        with:
+          pattern: cpu-avx2-probe-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: probe-artifacts
+      - name: Require an actual complete AVX2 measurement without VNNI
+        if: always()
+        env:
+          MATRIX_RESULT: ${{ needs.probe.result }}
+        run: >-
+          python3 scripts/avx2_probe.py aggregate --input probe-artifacts
+          --output probe-aggregate --job-result "$MATRIX_RESULT"
+      - name: Retain explicit aggregate outcome
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cpu-avx2-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: probe-aggregate/
+          retention-days: 7
+          if-no-files-found: warn

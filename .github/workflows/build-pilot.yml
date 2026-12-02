@@ -15,7 +15,7 @@ concurrency:
 
 env:
   APP_REPOSITORY: elconcept/juddges-app
-  APP_SHA: b6eb297ef1c869c3e0a1819a5c195033720d614f
+  APP_SHA: 671511a2273fbea1561342b6558c92b3713d2311
   IMAGE_PREFIX: ghcr.io/elconcept/juddges-compute
 
 jobs:
@@ -70,12 +70,19 @@ jobs:
           python deploy/synology/render_migrations.py supabase/migrations >/dev/null
       - name: Verify preparation and recovery without inference
         run: >-
-          uv run --project backend --locked --with-requirements scripts/corpus/requirements-load.txt
+          uv run --project backend --locked --with-requirements scripts/corpus/requirements-cpu-load.txt
           python -m unittest discover -s scripts/corpus/tests
-      - name: Verify vectors, RAG, COPY and resumable maintenance
+      - name: Verify vectors, RAG, COPY and NAS/offsite maintenance
+        # Includes test_offsite_corpus.py and the real PostgreSQL finalizer cases.
         run: >-
-          uv run --project backend --locked --with-requirements scripts/corpus/requirements-load.txt
+          uv run --project backend --locked --with-requirements scripts/corpus/requirements-cpu-load.txt
           python -m pytest tests/deployment -q --tb=short
+      - name: Verify remote E5 transport and corpus profile without inference
+        run: >-
+          uv run --project backend --locked --with-requirements scripts/corpus/requirements-cpu-load.txt
+          python -m pytest -c backend/pyproject.toml
+          backend/tests/app/test_remote_e5_profile.py
+          backend/tests/app/test_prebuilt_meilisearch_startup.py -q --tb=short
 
   build:
     needs: contracts
@@ -241,3 +248,100 @@ jobs:
           printf 'Source: `%s@%s`\n\n' "$APP_REPOSITORY" "$APP_SHA" >> "$GITHUB_STEP_SUMMARY"
           printf 'Six linux/amd64 Bookworm images passed authenticated GHCR pull and stack smoke. See tested-images for digest references.\n\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'First-published GHCR packages default to private. Anonymous pulls and NAS deployment were not tested or performed.\n' >> "$GITHUB_STEP_SUMMARY"
+
+  offsite-pilot:
+    needs: [build, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ env.APP_REPOSITORY }}
+          ref: ${{ env.APP_SHA }}
+          persist-credentials: false
+      - name: Confirm the application source commit
+        run: test "$(git rev-parse HEAD)" = "$APP_SHA"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: tested-images
+          path: tested-images
+      - name: Install only the hosted pilot dependencies
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/offsite-venv"
+          offsite_python="$RUNNER_TEMP/offsite-venv/bin/python"
+          "$offsite_python" -m pip install --disable-pip-version-check \
+            -r scripts/corpus/requirements-cpu-load.txt 'pytest==9.2.0'
+          printf 'OFFSITE_PYTHON=%s\n' "$offsite_python" >> "$GITHUB_ENV"
+      - name: Verify offsite transport and activation boundaries locally
+        run: |
+          set -euo pipefail
+          # Exact UID/GID and exclusive-directory tests run with the same local
+          # ownership capability required by the actual volume restore below.
+          sudo "$OFFSITE_PYTHON" -m unittest discover -s deploy/offsite/tests -v
+      - name: Pull only the exact PostgreSQL, auth and Meili images
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          "$OFFSITE_PYTHON" - <<'PY' > "$RUNNER_TEMP/offsite-images.txt"
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'deploy/offsite')
+          from pilot import validate_images
+          manifest = json.loads(Path('tested-images/image-manifest.json').read_text())
+          overrides = json.loads(Path('tested-images/image-overrides.json').read_text())
+          images = validate_images(manifest, overrides, os.environ['APP_SHA'])
+          for component in ('postgres', 'auth', 'meilisearch'):
+              image = images[component]
+              expected = f"{os.environ['IMAGE_PREFIX']}-{component}:{os.environ['APP_SHA']}@sha256:"
+              assert image.startswith(expected), 'unexpected registry repository or source revision'
+              print(image)
+          PY
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          while IFS= read -r image; do
+            docker pull --platform linux/amd64 "$image"
+          done < "$RUNNER_TEMP/offsite-images.txt"
+      - name: Run actual synthetic offsite seal, snapshot and restore
+        id: offsite
+        run: |
+          set -euo pipefail
+          # Images are already in the shared local Docker daemon. Sudo receives
+          # no registry token and the helper uses --pull=never throughout.
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+            "$OFFSITE_PYTHON" deploy/offsite/pilot.py \
+            --work "$RUNNER_TEMP/offsite-pilot" \
+            --image-manifest tested-images/image-manifest.json \
+            --image-overrides tested-images/image-overrides.json \
+            --source-revision "$APP_SHA" \
+            --report "$RUNNER_TEMP/offsite-pilot-report.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: offsite-synthetic-pilot
+          # Only this sanitized report is public-readable. Never upload the
+          # private work directory, environment files, ADC, bundle or volumes.
+          path: ${{ runner.temp }}/offsite-pilot-report.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Summarize the synthetic offsite result
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = Path(os.environ['RUNNER_TEMP']) / 'offsite-pilot-report.json'
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              if report.is_file():
+                  data = json.loads(report.read_text())
+                  summary.write(f"Offsite synthetic pilot: **{data['outcome']}**. See its sanitized report.\n\n")
+              else:
+                  summary.write('The offsite pilot did not produce a report; inspect the failed preparation step.\n\n')
+              summary.write('Two synthetic documents and fixed test vectors only. No real corpus download, model request, seed publication, NAS or GCP deployment.\n')
+          PY

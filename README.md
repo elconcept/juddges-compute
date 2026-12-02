@@ -49,3 +49,41 @@ on another hosted runner. Images use `ghcr.io/elconcept/juddges-compute-*`;
 Only GitHub's built-in token is used. Newly published GHCR packages default to
 private; authenticated CI pull does not establish anonymous runtime pull. No
 service is deployed by this workflow.
+
+## Executable CI: query encoder image
+
+`query-image.yml` pins reviewed application commit `671511a2273fbea1561342b6558c92b3713d2311`.
+Publishing this workflow or its helper starts one bounded public runner job;
+it can also be dispatched manually. This checks the image/API candidate.
+The full corpus follows its own gated workflow on the stable `corpus/e5-v1` branch.
+
+The job fetches public sources without credentials and derives the complete
+canonical configuration hash from the pinned application's `core.configuration`
+and `core.digest`. It builds `app/deploy/query_encoder/Dockerfile` for
+`linux/amd64`, with its SHA-checked model/tokenizer baked into the image. No
+second copy of the model constants or configuration hash is maintained here.
+
+The actual container has two allowed CPUs, a two-CPU quota, 4 GiB RAM, no swap
+and no external network. A small probe runs inside it and uses localhost HTTP:
+readiness and full identity, wrong-hash rejection with HTTP 409, three authored
+public Polish queries, one document and a final health check. Every successful
+embedding must match the complete receipt and contain a finite 768-component
+unit vector. The small JSON receipt records response metadata, FP32 vector
+hashes, latency, CPU flags/affinity, installed runtime versions, process RSS/HWM,
+cgroup memory and the actual local image configuration digest. This probe does
+not repeat the FP32 benchmark or certify retrieval quality.
+
+Only a successful image smoke proceeds to publication. The same image is pushed
+to a fresh public `ttl.sh/...:24h` repository and
+`ghcr.io/elconcept/juddges-compute-queryencoder`; immutable manifest references
+are added to the receipt. An anonymous digest pull is checked only for ttl.sh.
+Treat ttl.sh as temporary public transport with no deletion or retention
+guarantee. The GitHub token is supplied only to the GHCR publishing step;
+GHCR visibility and anonymous pull remain unverified. No ADC, Google account,
+cloud resource or NAS connection is used.
+
+The Actions artifact retains the small public receipts for seven days. The
+workflow does not archive durable image bytes, import an image into Artifact
+Registry or deploy Cloud Run. Those subsequent steps, actual deployment CPU
+qualification and the Polish UI/RAG gate remain separate from this Docker
+integration result.

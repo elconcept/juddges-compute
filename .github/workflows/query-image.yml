@@ -1,0 +1,187 @@
+name: Build and smoke the remote query encoder
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/query-image.yml'
+      - 'scripts/query_image_smoke.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: juddges-query-encoder-image
+  cancel-in-progress: false
+
+env:
+  APP_REPOSITORY: elconcept/juddges-app
+  # Root replaces this only after publishing the reviewed application commit.
+  APP_SHA: 671511a2273fbea1561342b6558c92b3713d2311
+  GHCR_REPOSITORY: ghcr.io/elconcept/juddges-compute-queryencoder
+  QUERY_CONTAINER: juddges-query-encoder-smoke
+
+jobs:
+  image:
+    if: github.repository == 'elconcept/juddges-compute' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch exact public sources without credentials
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          [[ "$APP_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'APP_SHA is pending a published application commit'; exit 1; }
+          git init --quiet .
+          git -c credential.helper= fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir app
+          git -C app init --quiet
+          git -C app -c credential.helper= fetch --no-tags --depth=1 "https://github.com/$APP_REPOSITORY.git" "$APP_SHA"
+          git -C app checkout --quiet --detach FETCH_HEAD
+          test "$(git -C app rev-parse HEAD)" = "$APP_SHA"
+
+      - name: Bind the image to the canonical application profile
+        run: |
+          set -euo pipefail
+          mkdir results
+          query_hash=$(cd app && python3 -c 'from scripts.corpus.core import configuration, digest; from scripts.corpus.cpu_e5 import MODEL; print(digest(configuration(MODEL)))')
+          [[ "$query_hash" =~ ^[0-9a-f]{64}$ ]]
+          query_cpus=$(python3 -c 'import os; cpus=sorted(os.sched_getaffinity(0)); assert len(cpus)>=2; print(",".join(map(str, cpus[:2])))')
+          query_uuid=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
+          {
+            echo "CORPUS_CONFIG_HASH=$query_hash"
+            echo "QUERY_CPU_SET=$query_cpus"
+            echo "QUERY_LOCAL_IMAGE=juddges-query-encoder:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            echo "QUERY_GHCR_IMAGE=$GHCR_REPOSITORY:$APP_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            echo "QUERY_TTL_IMAGE=ttl.sh/juddges-query-$query_uuid:24h"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the baked linux amd64 Bookworm image
+        env:
+          DOCKER_BUILDKIT: '1'
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$APP_SHA" \
+            --label "org.opencontainers.image.url=$GITHUB_SERVER_URL/$APP_REPOSITORY/tree/$APP_SHA" \
+            -t "$QUERY_LOCAL_IMAGE" -f app/deploy/query_encoder/Dockerfile app
+          test "$(docker image inspect --format '{{.Architecture}}' "$QUERY_LOCAL_IMAGE")" = amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$QUERY_LOCAL_IMAGE")" = "$APP_SHA"
+
+      - name: Exercise actual localhost HTTP with two CPUs and four GiB
+        id: smoke
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          query_image_id=$(docker image inspect --format '{{.Id}}' "$QUERY_LOCAL_IMAGE")
+          docker run --detach --name "$QUERY_CONTAINER" --network none \
+            --cpus=2 --cpuset-cpus "$QUERY_CPU_SET" --memory=4g --memory-swap=4g --pids-limit=256 \
+            --env "CORPUS_CONFIG_HASH=$CORPUS_CONFIG_HASH" "$QUERY_LOCAL_IMAGE" >/dev/null
+          test "$(docker inspect --format '{{.Image}}' "$QUERY_CONTAINER")" = "$query_image_id"
+          # The probe uses the container's own loopback. Startup/inference have no egress.
+          docker exec -i "$QUERY_CONTAINER" python - \
+            --expected-config-hash "$CORPUS_CONFIG_HASH" --app-sha "$APP_SHA" --image-id "$query_image_id" \
+            < scripts/query_image_smoke.py > results/query-image-smoke.json
+
+      - name: Publish and pull the public temporary image anonymously
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/query-image-anonymous"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          docker tag "$QUERY_LOCAL_IMAGE" "$QUERY_TTL_IMAGE"
+          docker push "$QUERY_TTL_IMAGE"
+          query_ref=$(docker image inspect --format '{{json .RepoDigests}}' "$QUERY_TTL_IMAGE" | jq -er --arg prefix "${QUERY_TTL_IMAGE%:*}@" '.[] | select(startswith($prefix))')
+          [[ "$query_ref" =~ @sha256:[0-9a-f]{64}$ ]]
+          docker pull "$query_ref"
+          test "$(docker image inspect --format '{{.Id}}' "$query_ref")" = "$(docker image inspect --format '{{.Id}}' "$QUERY_LOCAL_IMAGE")"
+          jq -n --arg ref "$query_ref" --arg tag "$QUERY_TTL_IMAGE" \
+            '{tag:$tag, reference:$ref, manifest_digest:($ref|split("@")[1]), anonymous_pull_verified:true, retention:"Temporary public transport; no deletion or retention guarantee"}' \
+            > results/ttl-image.json
+
+      - name: Publish the same tested image to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/query-image-ghcr"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$QUERY_LOCAL_IMAGE" "$QUERY_GHCR_IMAGE"
+          docker push "$QUERY_GHCR_IMAGE"
+          query_ref=$(docker image inspect --format '{{json .RepoDigests}}' "$QUERY_GHCR_IMAGE" | jq -er --arg prefix "$GHCR_REPOSITORY@" '.[] | select(startswith($prefix))')
+          [[ "$query_ref" =~ @sha256:[0-9a-f]{64}$ ]]
+          jq -n --arg ref "$query_ref" --arg tag "$QUERY_GHCR_IMAGE" \
+            '{tag:$tag, reference:$ref, manifest_digest:($ref|split("@")[1]), access_check:"Authenticated push only; package visibility and anonymous pull are unverified"}' \
+            > results/ghcr-image.json
+
+      - name: Assemble the public image and runtime receipt
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path('results')
+          root.mkdir(exist_ok=True)
+          report = {'schema_version': 1, 'source_repository': os.environ['APP_REPOSITORY'],
+                    'source_commit': os.environ['APP_SHA'], 'workflow_repository': os.environ['GITHUB_REPOSITORY'],
+                    'workflow_commit': os.environ['GITHUB_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'],
+                    'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'], 'images': {},
+                    'scope': 'Docker image/API integration candidate; no Cloud Run, FP32 or RAG qualification'}
+          smoke = root / 'query-image-smoke.json'
+          if smoke.is_file() and smoke.stat().st_size:
+              report['smoke'] = json.loads(smoke.read_text())
+          for registry in ('ttl', 'ghcr'):
+              path = root / f'{registry}-image.json'
+              if path.is_file():
+                  report['images'][registry] = json.loads(path.read_text())
+          report['status'] = 'passed' if report.get('smoke', {}).get('status') == 'passed' and len(report['images']) == 2 else 'incomplete'
+          (root / 'query-image-receipt.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+          PY
+
+      - name: Remove the isolated test container
+        if: always()
+        env:
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          if docker inspect "$QUERY_CONTAINER" >/dev/null 2>&1; then
+            if [[ "$SMOKE_OUTCOME" != success ]]; then docker logs --tail=40 "$QUERY_CONTAINER"; fi
+            docker rm --force "$QUERY_CONTAINER" >/dev/null
+          fi
+
+      - name: Retain the small public receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: query-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: results/*.json
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Summarize the observed result
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path('results/query-image-receipt.json')
+          if path.is_file():
+              report = json.loads(path.read_text())
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+                  out.write(f"Query image result: **{report['status']}**. Source: `{report['source_commit']}`.\n\n")
+                  for registry, image in report['images'].items():
+                      out.write(f"- {registry}: `{image['reference']}`\n")
+                  out.write('\nSee the artifact for actual CPU, runtime, memory and HTTP receipts. '
+                            'GHCR anonymous access, Cloud Run hardware and Polish retrieval/RAG quality remain unverified.\n')
+          PY

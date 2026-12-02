@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-02
+
+- Pin application 671511a2273fbea1561342b6558c92b3713d2311 after publication of the reviewed
+  CPU mapper, remote query service/client and ready-data snapshot pipeline.
+- Build and exercise the real query container with two CPUs, four GiB and no
+  network, then verify temporary anonymous image delivery and publish to GHCR.
+- Run the new CPU/COPY and startup metadata privilege contracts, followed by
+  an actual synthetic PostgreSQL/Meili snapshot restore on a disposable runner.
+  Only its sanitized report is retained.
+- Add the manual resumable CPU corpus workflow on frozen branch corpus/e5-v1;
+  native immutable Releases and genuine remote query/UI/RAG gates remain.
+
 ## 2026-12-01
 
 - Add three bounded hardware allocations to obtain an actual AVX2 CPU without

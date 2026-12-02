@@ -2,6 +2,15 @@
 
 ## 2026-12-02
 
+- Pin reviewed application 910f128683fe75b1c895eac415a671851af5cd4c for the
+  empty PG mount ownership correction and packaged private HTTP probe. Run
+  46798096790 passed 95 SQL/deployment cases and the full stack, then exposed
+  the PG mount's retained root group during physical packing. Rerun the
+  complete offsite path with its ownership guards preserved.
+- Rebuild the query image with the public probe and fixed FP32 reference;
+  verify the packaged reference in a networkless 512 MiB container without
+  site packages or inference imports before the existing real HTTP smoke.
+  Its short module invocation avoids the observed GCP MCP argv splitting.
 - Pin application 72dab1cef3a63a934342364b0a25dfb7d50cdfec for the corrected
   isolated offsite snapshot pilot and explicit external loader connection paths.
   Run 46795515973 passed SQL contracts, all six builds and the full stack;

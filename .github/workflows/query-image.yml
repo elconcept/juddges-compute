@@ -18,7 +18,7 @@ concurrency:
 env:
   APP_REPOSITORY: elconcept/juddges-app
   # Root replaces this only after publishing the reviewed application commit.
-  APP_SHA: 671511a2273fbea1561342b6558c92b3713d2311
+  APP_SHA: 910f128683fe75b1c895eac415a671851af5cd4c
   GHCR_REPOSITORY: ghcr.io/elconcept/juddges-compute-queryencoder
   QUERY_CONTAINER: juddges-query-encoder-smoke
 
@@ -78,6 +78,26 @@ jobs:
             -t "$QUERY_LOCAL_IMAGE" -f app/deploy/query_encoder/Dockerfile app
           test "$(docker image inspect --format '{{.Architecture}}' "$QUERY_LOCAL_IMAGE")" = amd64
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$QUERY_LOCAL_IMAGE")" = "$APP_SHA"
+
+      - name: Verify the packaged private probe without inference
+        run: |
+          set -euo pipefail
+          docker run --rm -i --network none --read-only --cpus=1 --memory=512m --memory-swap=512m \
+            --pids-limit=64 --entrypoint python --env "CORPUS_CONFIG_HASH=$CORPUS_CONFIG_HASH" \
+            "$QUERY_LOCAL_IMAGE" -S - > results/private-probe-image.json <<'PY'
+          import json, os, sys
+          from deploy.query_encoder import private_http_probe as probe
+          from scripts.corpus.core import configuration, digest
+          from scripts.corpus.cpu_e5 import MODEL
+          cfg = configuration(MODEL)
+          assert digest(cfg) == os.environ['CORPUS_CONFIG_HASH']
+          reference = probe.load_reference(cfg)
+          assert len(reference['queries']) == len(reference['vectors']) == 3
+          assert 'numpy' not in sys.modules and 'onnxruntime' not in sys.modules
+          print(json.dumps({'status': 'passed', 'reference_file_sha256': probe.REFERENCE_SHA256,
+                            'reference_vectors_sha256': reference['provenance']['vectors_f32le_sha256'],
+                            'config_hash': digest(cfg), 'inference_runtime_loaded': False}))
+          PY
 
       - name: Exercise actual localhost HTTP with two CPUs and four GiB
         id: smoke
@@ -142,11 +162,15 @@ jobs:
           smoke = root / 'query-image-smoke.json'
           if smoke.is_file() and smoke.stat().st_size:
               report['smoke'] = json.loads(smoke.read_text())
+          probe = root / 'private-probe-image.json'
+          if probe.is_file() and probe.stat().st_size:
+              report['private_probe'] = json.loads(probe.read_text())
           for registry in ('ttl', 'ghcr'):
               path = root / f'{registry}-image.json'
               if path.is_file():
                   report['images'][registry] = json.loads(path.read_text())
-          report['status'] = 'passed' if report.get('smoke', {}).get('status') == 'passed' and len(report['images']) == 2 else 'incomplete'
+          passed = report.get('smoke', {}).get('status') == report.get('private_probe', {}).get('status') == 'passed'
+          report['status'] = 'passed' if passed and len(report['images']) == 2 else 'incomplete'
           (root / 'query-image-receipt.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
           PY
 

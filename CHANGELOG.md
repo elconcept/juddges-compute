@@ -2,6 +2,12 @@
 
 ## 2026-12-02
 
+- Rerun the Bookworm stack workflow on application 31d79f7858a239c52fefe30014c0bf944b2939fd
+  after correcting the two Compose provider test fixtures exposed by run
+  46794222265; production profile validation is unchanged.
+- Query image run 46794222277 passed the actual isolated HTTP smoke and
+  anonymous temporary-registry digest pull. Keep its tested source pin and the
+  frozen corpus branch unchanged; private Cloud Run and UI/RAG remain pending.
 - Pin application 671511a2273fbea1561342b6558c92b3713d2311 after publication of the reviewed
   CPU mapper, remote query service/client and ready-data snapshot pipeline.
 - Build and exercise the real query container with two CPUs, four GiB and no

@@ -15,7 +15,7 @@ concurrency:
 
 env:
   APP_REPOSITORY: elconcept/juddges-app
-  APP_SHA: 31d79f7858a239c52fefe30014c0bf944b2939fd
+  APP_SHA: 72dab1cef3a63a934342364b0a25dfb7d50cdfec
   IMAGE_PREFIX: ghcr.io/elconcept/juddges-compute
 
 jobs:

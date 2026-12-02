@@ -2,6 +2,11 @@
 
 ## 2026-12-02
 
+- Pin application 72dab1cef3a63a934342364b0a25dfb7d50cdfec for the corrected
+  isolated offsite snapshot pilot and explicit external loader connection paths.
+  Run 46795515973 passed SQL contracts, all six builds and the full stack;
+  its synthetic pilot exposed Docker's missing port publication on internal-only
+  networks. The corrected helper retains internal networks and uses local relays.
 - Rerun the Bookworm stack workflow on application 31d79f7858a239c52fefe30014c0bf944b2939fd
   after correcting the two Compose provider test fixtures exposed by run
   46794222265; production profile validation is unchanged.

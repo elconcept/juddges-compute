@@ -18,7 +18,7 @@ concurrency:
 env:
   APP_REPOSITORY: elconcept/juddges-app
   # Root replaces this only after publishing the reviewed application commit.
-  APP_SHA: 910f128683fe75b1c895eac415a671851af5cd4c
+  APP_SHA: 9223ed5978d550b8b52c4cd3c09f12c979661c4b
   GHCR_REPOSITORY: ghcr.io/elconcept/juddges-compute-queryencoder
   QUERY_CONTAINER: juddges-query-encoder-smoke
 

@@ -2,6 +2,19 @@
 
 ## 2026-12-02
 
+- Pin reviewed application 9223ed5978d550b8b52c4cd3c09f12c979661c4b and
+  exercise `/health` in the query image smoke. The actual private Cloud Run
+  probe received five valid embedding responses and rejected a wrong hash,
+  then encountered the reserved external `/healthz` path. Fifteen focused
+  API/probe tests and three smoke-validator tests passed; the new image and
+  deployed private probe still require their actual runs.
+- Native immutable Releases are enabled and verified for this repository.
+  Census run 46804829925 is preparing sources on the unchanged frozen
+  corpus/e5-v1 branch. Full CPU Map remains gated on actual Polish UI/RAG.
+- Hosted run 46802730757 passed the complete stack and synthetic offsite
+  restore on app f82b. Both reopened stores answered the expected queries,
+  preserving all 46 physical HNSW/GIN indexes and the migration ledger.
+
 - Pin application f82b4d22041cf0ff05c80088fcd2929ad0c7a0bb for signal-forwarding
   Meili init in Compose and both isolated restore lifecycles. Run 46800553787
   passed 99 PG/deployment tests and physical packing/restoration, then stopped

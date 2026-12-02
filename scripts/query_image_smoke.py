@@ -149,7 +149,7 @@ def main():
         deadline = started + 120
         while True:
             try:
-                status, health = http_json("/healthz", timeout=2)
+                status, health = http_json("/health", timeout=2)
             except (urllib.error.URLError, TimeoutError, ConnectionError):
                 status, health = 0, None
             if status == 200:
@@ -174,7 +174,7 @@ def main():
             result = validate_embedding(status, value, task, cfg, config_hash)
             report["requests"].append({"task": task, "text": text, "http_status": status,
                                        "elapsed_seconds": elapsed, **result})
-        status, health = http_json("/healthz", timeout=2)
+        status, health = http_json("/health", timeout=2)
         validate_health(status, health, cfg, config_hash)
         report["health_after"] = health
         report["metrics_after_requests"] = server_metrics()

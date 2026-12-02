@@ -2,6 +2,13 @@
 
 ## 2026-12-02
 
+- Pin application f82b4d22041cf0ff05c80088fcd2929ad0c7a0bb for signal-forwarding
+  Meili init in Compose and both isolated restore lifecycles. Run 46800553787
+  passed 99 PG/deployment tests and physical packing/restoration, then stopped
+  at native activation. Local 49 tests and PID-namespace reproduction support
+  the correction; the next hosted run verifies actual stop/reopen/query.
+  Keep the independently passed packaged-query image pinned to 910f.
+
 - Pin reviewed application 910f128683fe75b1c895eac415a671851af5cd4c for the
   empty PG mount ownership correction and packaged private HTTP probe. Run
   46798096790 passed 95 SQL/deployment cases and the full stack, then exposed

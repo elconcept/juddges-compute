@@ -1,9 +1,5 @@
 {
-  "ack": {
-    "html_url": "https://github.com/elconcept/juddges-compute/actions/runs/47518674185",
-    "run_url": "https://api.github.com/repos/elconcept/juddges-compute/actions/runs/47518674185",
-    "workflow_run_id": 47518674185
-  },
+  "ack": null,
   "app_sha": "671511a2273fbea1561342b6558c92b3713d2311",
   "catalog_count": 0,
   "census_sha": "0f540e89d42f41d29bb9b94b03edf6f7a6ce782e5bc4bf2d7b3b0f199104064e",
@@ -13,7 +9,7 @@
     "core_sha256": "d6a16ffa1aa0aa8c74e1294a5876fd52147124022f2c000006ed9db6d71feb63",
     "kind": "a520-wsl-v1",
     "private_base": "e5edd58256b270c36d574de89e569a705d02573c",
-    "tick": "c96b11891d6d4ccc86b19815eac38510"
+    "tick": "e2e83ecec25d45b7ba8b54e7df8c5dc1"
   },
   "counts": [
     2,
@@ -22,7 +18,7 @@
     2,
     2,
     2,
-    1,
+    2,
     0,
     0,
     0,
@@ -50,6 +46,6 @@
     "wave": 6
   },
   "started": 1796225992,
-  "status": "accepted",
+  "status": "requesting",
   "version": 2
 }

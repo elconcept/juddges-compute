@@ -1,5 +1,9 @@
 {
-  "ack": null,
+  "ack": {
+    "html_url": "https://github.com/elconcept/juddges-compute/actions/runs/47568720521",
+    "run_url": "https://api.github.com/repos/elconcept/juddges-compute/actions/runs/47568720521",
+    "workflow_run_id": 47568720521
+  },
   "app_sha": "671511a2273fbea1561342b6558c92b3713d2311",
   "catalog_count": 0,
   "census_sha": "0f540e89d42f41d29bb9b94b03edf6f7a6ce782e5bc4bf2d7b3b0f199104064e",
@@ -46,6 +50,6 @@
     "wave": 7
   },
   "started": 1796225992,
-  "status": "requesting",
+  "status": "accepted",
   "version": 2
 }

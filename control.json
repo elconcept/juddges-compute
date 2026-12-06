@@ -13,7 +13,7 @@
     "core_sha256": "d6a16ffa1aa0aa8c74e1294a5876fd52147124022f2c000006ed9db6d71feb63",
     "kind": "a520-wsl-v1",
     "private_base": "e5edd58256b270c36d574de89e569a705d02573c",
-    "tick": "8aa53abc0e67414ba4372b24de597232"
+    "tick": "6c446fe3d1074450b0d5b9661cc30489"
   },
   "counts": [
     2,
@@ -43,13 +43,13 @@
   "mapper_head": "6c1d76baadf775e1ac311ce0ac0d8ba000b0aa42",
   "mapper_ref": "corpus/e5-v1",
   "pilot_sha": "a4012f28a15a1c5abbbb91be1298cd7135389f227853fe4c2bc25c35a625b9be",
-  "reason": null,
+  "reason": "child_unsuccessful",
   "repo": "elconcept/juddges-compute",
   "request": {
     "phase": "wave",
     "wave": 9
   },
   "started": 1796225992,
-  "status": "accepted",
+  "status": "halted",
   "version": 2
 }

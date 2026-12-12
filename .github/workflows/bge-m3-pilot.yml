@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install CPU runtime
-        run: pip install onnxruntime==1.20.1 tokenizers huggingface_hub pyarrow numpy
+        run: pip install onnxruntime==1.20.1 onnx tokenizers huggingface_hub pyarrow numpy
       - name: Record runner hardware
         run: |
           lscpu > runner-lscpu.txt

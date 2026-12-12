@@ -26,8 +26,8 @@ def load_sample():
     from huggingface_hub import hf_hub_download, list_repo_files
     import pyarrow.parquet as pq
     files = list_repo_files("JuDDGES/juddges-pl", repo_type="dataset", revision=REV)
-    court = sorted(f for f in files if "pl-court" in f and f.endswith(".parquet"))[:1]
-    nsa = sorted(f for f in files if "pl-nsa" in f and f.endswith(".parquet"))[:1]
+    court = sorted(f for f in files if "court-" in f and f.endswith(".parquet"))[:1]
+    nsa = sorted(f for f in files if "nsa-" in f and f.endswith(".parquet"))[:1]
     small, big = [], []
     for f, cap in [(court[0], N_SMALL // 2), (nsa[0], N_SMALL // 2)]:
         p = hf_hub_download("JuDDGES/juddges-pl", f, repo_type="dataset", revision=REV)

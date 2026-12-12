@@ -68,7 +68,14 @@ def main():
     for f in ["onnx/model.onnx", "onnx/model.onnx_data", "tokenizer.json"]:
         paths[f] = hf_hub_download("BAAI/bge-m3", f, revision=MODEL_REV)
     dl_s = time.time() - t0
-    model_dir = os.path.dirname(paths["onnx/model.onnx"])
+    import shutil
+    model_dir = os.path.abspath("bge-m3-model")
+    os.makedirs(model_dir, exist_ok=True)
+    for f in ["onnx/model.onnx", "onnx/model.onnx_data"]:
+        dst = os.path.join(model_dir, os.path.basename(f))
+        if not os.path.exists(dst):
+            shutil.copyfile(paths[f], dst)  # dereference HF cache symlink
+    paths["onnx/model.onnx"] = os.path.join(model_dir, "model.onnx")
     from onnxruntime.quantization import quantize_dynamic, QuantType
     int8_path = os.path.join(model_dir, "model_int8.onnx")
     tq = time.time()
